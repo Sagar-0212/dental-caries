@@ -13,22 +13,21 @@ import time
 import json
 import psutil
 from pathlib import Path
-from typing import Dict, Any, Tuple, List
+from typing import Dict, Any
 
 import numpy as np
 import yaml
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
-from PIL import Image
-from torchvision import transforms as T
+from torch.utils.data import DataLoader
 
 # Project base directory
 base_dir = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(base_dir))
 
 from src.mlua.models.fpn import Net
+from src.mlua.data.dataset import CachedTrainDataset
 from src.mlua.data.sampler import TwoStreamBatchSampler
 from util.utils import DiceLoss, sigmoid_mse_loss, sigmoid_rampup, get_current_consistency_weight
 
@@ -41,81 +40,6 @@ def seed_everything(seed: int = 42):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-
-
-class CachedTrainDataset(Dataset):
-    """
-    TrainDataset with RAM-cached decoded raw uint8 images and labels.
-    Decodes all 2,389 PNG files once into RAM (~700 MB).
-    Dynamic spatial and photometric augmentations are applied on-the-fly per access,
-    strictly preserving exact data distribution and randomness.
-    """
-    def __init__(
-        self,
-        image_list: List[Path],
-        label_list: List[Path],
-        transize: int = 384,
-        enable_cache: bool = True
-    ):
-        self.transize = transize
-        self.data_paths = list(zip(image_list, label_list))
-        self.enable_cache = enable_cache
-        self.cached_images: List[Image.Image] = []
-        self.cached_labels: List[Image.Image] = []
-
-        self.img_transform = T.Compose([
-            T.ColorJitter(brightness=0.5, contrast=0.5),
-        ])
-        self.both_transform = T.Compose([
-            T.RandomHorizontalFlip(p=0.5),
-            T.RandomRotation(45),
-        ])
-        self.resize_transform = T.Resize((self.transize, self.transize))
-        self.nomalize_transform = T.ToTensor()
-
-        if self.enable_cache:
-            print(f"Pre-caching {len(self.data_paths)} training patches into RAM...")
-            t0 = time.time()
-            for img_path, lbl_path in self.data_paths:
-                img = Image.open(str(img_path)).convert("L")
-                if lbl_path is not None and lbl_path.exists():
-                    lbl = Image.open(str(lbl_path)).convert("L")
-                else:
-                    lbl = Image.fromarray(np.zeros((self.transize, self.transize), dtype=np.uint8))
-                self.cached_images.append(img)
-                self.cached_labels.append(lbl)
-            print(f"Pre-caching completed in {time.time() - t0:.2f}s.")
-
-    def __len__(self) -> int:
-        return len(self.data_paths)
-
-    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        if self.enable_cache:
-            image = self.cached_images[index].copy()
-            label = self.cached_labels[index].copy()
-        else:
-            img_path, lbl_path = self.data_paths[index]
-            image = Image.open(str(img_path)).convert("L")
-            if lbl_path is not None and lbl_path.exists():
-                label = Image.open(str(lbl_path)).convert("L")
-            else:
-                label = Image.fromarray(np.zeros((self.transize, self.transize), dtype=np.uint8))
-
-        import random
-        seed = random.randint(0, 10000)
-        torch.random.manual_seed(seed)
-        image = self.both_transform(image)
-        torch.random.manual_seed(seed)
-        label = self.both_transform(label)
-
-        image = self.img_transform(image)
-        image = self.resize_transform(image)
-        label = self.resize_transform(label)
-
-        image_tensor = self.nomalize_transform(image)
-        label_tensor = self.nomalize_transform(label)
-
-        return image_tensor, label_tensor
 
 
 def run_numerical_equivalence_test():
@@ -268,10 +192,10 @@ def run_component_benchmarks(num_batches_bench: int = 5):
     )
 
     # 1. Dataset Configurations
-    dataset_disk = CachedTrainDataset(train_img_files, train_lbl_files, transize=384, enable_cache=False)
+    dataset_disk = CachedTrainDataset(train_img_files, train_lbl_files, transize=384, enable_cache=False, max_seed=10000)
     loader_disk = DataLoader(dataset_disk, batch_sampler=batch_sampler, num_workers=0)
 
-    dataset_ram = CachedTrainDataset(train_img_files, train_lbl_files, transize=384, enable_cache=True)
+    dataset_ram = CachedTrainDataset(train_img_files, train_lbl_files, transize=384, enable_cache=True, max_seed=10000)
     loader_ram = DataLoader(dataset_ram, batch_sampler=batch_sampler, num_workers=0)
 
     # -------------------------------------------------------------

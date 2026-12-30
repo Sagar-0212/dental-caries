@@ -32,7 +32,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
-from PIL import Image
 from torchvision import transforms as T
 
 # Base project directory
@@ -40,6 +39,7 @@ base_dir = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(base_dir))
 
 from src.mlua.models.fpn import Net
+from src.mlua.data.dataset import CachedTrainDataset
 from src.mlua.data.sampler import TwoStreamBatchSampler
 from util.utils import DiceLoss, sigmoid_mse_loss, sigmoid_rampup, get_current_consistency_weight
 
@@ -53,64 +53,6 @@ def seed_everything(seed: int = 42):
     if torch.cuda.is_available():
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
-
-
-class CachedTrainDataset(Dataset):
-    """
-    RAM-cached dataset holding raw decoded uint8 images and masks (~704 MB total).
-    Dynamic spatial and photometric augmentations are generated per-sample on the fly,
-    strictly preserving exact data randomness, distribution, and augmentation schedules.
-    """
-    def __init__(self, image_list: List[Path], label_list: List[Path], transize: int = 384):
-        self.transize = transize
-        self.data_paths = list(zip(image_list, label_list))
-        self.cached_images: List[Image.Image] = []
-        self.cached_labels: List[Image.Image] = []
-
-        self.img_transform = T.Compose([
-            T.ColorJitter(brightness=0.5, contrast=0.5),
-        ])
-        self.both_transform = T.Compose([
-            T.RandomHorizontalFlip(p=0.5),
-            T.RandomRotation(45),
-        ])
-        self.resize_transform = T.Resize((self.transize, self.transize))
-        self.normalize_transform = T.ToTensor()
-
-        print(f"[Dataset] Pre-caching {len(self.data_paths)} training patches into RAM...", flush=True)
-        t0 = time.time()
-        for img_path, lbl_path in self.data_paths:
-            img = Image.open(str(img_path)).convert("L")
-            if lbl_path is not None and lbl_path.exists():
-                lbl = Image.open(str(lbl_path)).convert("L")
-            else:
-                lbl = Image.fromarray(np.zeros((self.transize, self.transize), dtype=np.uint8))
-            self.cached_images.append(img)
-            self.cached_labels.append(lbl)
-        print(f"[Dataset] Pre-caching completed in {time.time() - t0:.2f}s (~704 MB RAM).", flush=True)
-
-    def __len__(self) -> int:
-        return len(self.data_paths)
-
-    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        image = self.cached_images[index].copy()
-        label = self.cached_labels[index].copy()
-
-        import random
-        seed = random.randint(0, 100000)
-        torch.random.manual_seed(seed)
-        image = self.both_transform(image)
-        torch.random.manual_seed(seed)
-        label = self.both_transform(label)
-
-        image = self.img_transform(image)
-        image = self.resize_transform(image)
-        label = self.resize_transform(label)
-
-        image_tensor = self.normalize_transform(image)
-        label_tensor = self.normalize_transform(label)
-
-        return image_tensor, label_tensor
 
 
 class DeterministicSubsetDataset(Dataset):

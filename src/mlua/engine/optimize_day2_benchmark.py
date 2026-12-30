@@ -13,21 +13,20 @@ import time
 import json
 import psutil
 from pathlib import Path
-from typing import Dict, Any, Tuple, List
+from typing import Dict, Any
 
 import numpy as np
 import yaml
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
-from PIL import Image
-from torchvision import transforms as T
+from torch.utils.data import DataLoader
 
 base_dir = Path(__file__).resolve().parent.parent.parent.parent
 sys.path.insert(0, str(base_dir))
 
 from src.mlua.models.fpn import Net
+from src.mlua.data.dataset import CachedTrainDataset
 from src.mlua.data.sampler import TwoStreamBatchSampler
 from util.utils import DiceLoss, sigmoid_mse_loss, sigmoid_rampup, get_current_consistency_weight
 
@@ -40,59 +39,6 @@ def seed_everything(seed: int = 42):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-
-
-class CachedTrainDataset(Dataset):
-    def __init__(self, image_list: List[Path], label_list: List[Path], transize: int = 384):
-        self.transize = transize
-        self.data_paths = list(zip(image_list, label_list))
-        self.cached_images: List[Image.Image] = []
-        self.cached_labels: List[Image.Image] = []
-
-        self.img_transform = T.Compose([
-            T.ColorJitter(brightness=0.5, contrast=0.5),
-        ])
-        self.both_transform = T.Compose([
-            T.RandomHorizontalFlip(p=0.5),
-            T.RandomRotation(45),
-        ])
-        self.resize_transform = T.Resize((self.transize, self.transize))
-        self.nomalize_transform = T.ToTensor()
-
-        print(f"Pre-caching {len(self.data_paths)} training patches into RAM...")
-        t0 = time.time()
-        for img_path, lbl_path in self.data_paths:
-            img = Image.open(str(img_path)).convert("L")
-            if lbl_path is not None and lbl_path.exists():
-                lbl = Image.open(str(lbl_path)).convert("L")
-            else:
-                lbl = Image.fromarray(np.zeros((self.transize, self.transize), dtype=np.uint8))
-            self.cached_images.append(img)
-            self.cached_labels.append(lbl)
-        print(f"Pre-caching completed in {time.time() - t0:.2f}s.")
-
-    def __len__(self) -> int:
-        return len(self.data_paths)
-
-    def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        image = self.cached_images[index].copy()
-        label = self.cached_labels[index].copy()
-
-        import random
-        seed = random.randint(0, 10000)
-        torch.random.manual_seed(seed)
-        image = self.both_transform(image)
-        torch.random.manual_seed(seed)
-        label = self.both_transform(label)
-
-        image = self.img_transform(image)
-        image = self.resize_transform(image)
-        label = self.resize_transform(label)
-
-        image_tensor = self.nomalize_transform(image)
-        label_tensor = self.nomalize_transform(label)
-
-        return image_tensor, label_tensor
 
 
 def run_day2_numerical_equivalence_test():
@@ -258,7 +204,7 @@ def run_day2_benchmark(num_measurement_batches: int = 12):
         l_batch_size=cfg["data"]["labeled_batch_size"],
     )
 
-    dataset_ram = CachedTrainDataset(train_img_files, train_lbl_files, transize=384)
+    dataset_ram = CachedTrainDataset(train_img_files, train_lbl_files, transize=384, max_seed=10000)
     loader = DataLoader(dataset_ram, batch_sampler=batch_sampler, num_workers=0)
 
     def benchmark_mode(use_unified_36: bool, name: str):
