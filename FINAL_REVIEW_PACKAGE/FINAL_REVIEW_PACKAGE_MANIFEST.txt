@@ -295,11 +295,11 @@ Source:  FINAL_REVIEW_PACKAGE/09_TECHNICAL_EVIDENCE/extension_audits/EXP-MLUA-00
 ----------------------------------------------------------------------------------------
 File:    09_TECHNICAL_EVIDENCE/model_architecture/fpn.py
 Purpose: Reproducible PyTorch implementation code
-Size:    7,510 bytes
+Size:    7,236 bytes
 Source:  FINAL_REVIEW_PACKAGE/09_TECHNICAL_EVIDENCE/model_architecture/fpn.py
 ----------------------------------------------------------------------------------------
 File:    09_TECHNICAL_EVIDENCE/training_engine/train_exp003.py
 Purpose: Reproducible PyTorch implementation code
-Size:    77,292 bytes
+Size:    74,885 bytes
 Source:  FINAL_REVIEW_PACKAGE/09_TECHNICAL_EVIDENCE/training_engine/train_exp003.py
 ----------------------------------------------------------------------------------------
