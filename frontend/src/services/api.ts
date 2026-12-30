@@ -16,7 +16,7 @@ const API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL || 'http://loca
 
 const client = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 60000,
 });
 
 // Emotional Tone Detector for AI Assistant
@@ -105,6 +105,7 @@ export const apiService = {
       const response = await client.post('/api/analyze', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
+      await saveCustomAnalysisToStorage(response.data);
       return response.data;
     } catch {
       // Simulate realistic clinical analysis processing time

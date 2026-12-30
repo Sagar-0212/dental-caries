@@ -19,6 +19,20 @@ CANDIDATE_CHECKPOINT_PATHS = [
     Path("FINAL_REVIEW_PACKAGE/09_TECHNICAL_EVIDENCE/checkpoint/EXP-MLUA-003_E75_BEST.pth")
 ]
 
+LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+
+
+def is_lfs_pointer(filepath: Path) -> bool:
+    """Detect whether a file is an un-fetched Git LFS pointer stub."""
+    try:
+        if filepath.stat().st_size > 1024:
+            return False
+        with open(filepath, "rb") as f:
+            return f.read(len(LFS_POINTER_PREFIX)) == LFS_POINTER_PREFIX
+    except OSError:
+        return False
+
+
 def compute_sha256(filepath: Path) -> str:
     hasher = hashlib.sha256()
     with open(filepath, "rb") as f:
@@ -30,16 +44,23 @@ def check_checkpoint() -> bool:
     print("\n[1/4] Checking Canonical Active Model Checkpoint (EXP-MLUA-003_E75_BEST.pth)...")
     
     found_paths = [p for p in CANDIDATE_CHECKPOINT_PATHS if p.exists() and p.stat().st_size > 0]
+    pointer_paths = [p for p in found_paths if is_lfs_pointer(p)]
+    binary_paths = [p for p in found_paths if not is_lfs_pointer(p)]
     
-    if not found_paths:
-        print("  [!] STATUS: Checkpoint NOT found in default paths.")
-        print("      Note: GitHub enforces a strict 100 MB per-file limit; because")
-        print("      EXP-MLUA-003_E75_BEST.pth is ~370.8 MB, *.pth is excluded from git commits.")
-        print("      If you have the review archive, extract FINAL_REVIEW_PACKAGE.zip")
-        print("      or place EXP-MLUA-003_E75_BEST.pth into checkpoints/.")
+    if not binary_paths:
+        if pointer_paths:
+            print(f"  [!] STATUS: Found Git LFS pointer stub at {pointer_paths[0]} ({pointer_paths[0].stat().st_size} bytes).")
+            print("      The 370.8 MB model weights have NOT been downloaded yet.")
+            print("      Fix (Git LFS): run `git lfs install && git lfs pull` in the repo root.")
+            print("      Fix (ZIP download): download EXP-MLUA-003_E75_BEST.pth from the GitHub Release")
+            print("      and place it in checkpoints/EXP-MLUA-003_E75_BEST.pth.")
+        else:
+            print("  [!] STATUS: Checkpoint NOT found in default paths.")
+            print("      Run `git lfs install && git lfs pull`, or download EXP-MLUA-003_E75_BEST.pth")
+            print("      from the GitHub Release and place it in checkpoints/.")
         return False
         
-    source_path = found_paths[0]
+    source_path = binary_paths[0]
     file_size = source_path.stat().st_size
     print(f"  [+] Found checkpoint at: {source_path} ({file_size:,} bytes)")
     
@@ -96,7 +117,7 @@ def check_env_configuration() -> bool:
 
 def check_packages() -> bool:
     print("\n[4/4] Checking Core Python Dependencies...")
-    required = ["torch", "fastapi", "uvicorn", "sklearn", "pydantic", "dotenv", "pytest", "httpx"]
+    required = ["torch", "fastapi", "uvicorn", "multipart", "PIL", "scipy", "sklearn", "pydantic", "dotenv", "pytest", "httpx"]
     missing = []
     for pkg in required:
         try:

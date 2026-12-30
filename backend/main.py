@@ -7,8 +7,9 @@ import os
 import json
 import logging
 import asyncio
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -18,6 +19,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from backend.gemini_service import gemini_service
+from backend.inference_service import inference_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,16 +52,24 @@ class ChatRequest(BaseModel):
 class ClearSessionRequest(BaseModel):
     session_id: str
 
+
+# In-memory store for analyses executed by the live PyTorch backend
+_analysis_store: Dict[str, Dict[str, Any]] = {}
+
+
 @app.get("/api/health")
 @app.get("/api/chat/health")
 async def health_check():
     """Health check endpoint confirming server status and Gemini readiness."""
     has_api_key = bool(os.getenv("GEMINI_API_KEY", "").strip() and os.getenv("GEMINI_API_KEY") != "your_gemini_api_key_here")
+    checkpoint_ready = inference_service.is_checkpoint_available()
     return {
         "status": "ONLINE",
         "service": "Dental Caries Clinical AI Service",
         "version": "2.4.0",
+        "device": inference_service.device_label,
         "model_checkpoint": "EXP-MLUA-003_E75_BEST.pth",
+        "checkpoint_available": checkpoint_ready,
         "selected_epoch": 75,
         "completed_training_epochs": 78,
         "production_threshold": 0.50,
@@ -70,6 +80,62 @@ async def health_check():
             "status": "READY" if has_api_key else "STANDBY (Set GEMINI_API_KEY in server .env)"
         }
     }
+
+
+@app.post("/api/analyze")
+async def analyze_radiograph_endpoint(
+    file: UploadFile = File(...),
+    threshold: float = Form(0.50),
+):
+    """Run real MLUA ResNet-34 + FPN 21-patch segmentation on an uploaded panoramic radiograph."""
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    try:
+        result = await asyncio.to_thread(
+            inference_service.analyze,
+            image_bytes,
+            file.filename or "radiograph.png",
+            threshold,
+        )
+        _analysis_store[result["id"]] = result
+        return result
+    except FileNotFoundError as exc:
+        logger.error("Checkpoint missing for /api/analyze: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        logger.error("Inference error in /api/analyze: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Inference failed: {exc}")
+
+
+@app.get("/api/history/{analysis_id}")
+async def get_analysis_endpoint(analysis_id: str):
+    """Retrieve a backend-analyzed radiograph result by ID."""
+    if analysis_id not in _analysis_store:
+        raise HTTPException(status_code=404, detail="Analysis not found on backend store.")
+    return _analysis_store[analysis_id]
+
+
+@app.post("/api/history/{analysis_id}/review")
+async def save_review_endpoint(analysis_id: str, review_data: Dict[str, Any]):
+    """Attach clinician review metadata to a stored backend analysis."""
+    if analysis_id not in _analysis_store:
+        raise HTTPException(status_code=404, detail="Analysis not found on backend store.")
+    updated_review = {
+        **review_data,
+        "isVerified": True,
+        "verifiedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    _analysis_store[analysis_id]["clinicalReview"] = updated_review
+    return {"status": "saved", "clinicalReview": updated_review}
+
+
+@app.delete("/api/history/{analysis_id}")
+async def delete_analysis_endpoint(analysis_id: str):
+    """Remove an analysis from the backend store."""
+    _analysis_store.pop(analysis_id, None)
+    return {"status": "deleted", "id": analysis_id}
 
 @app.post("/api/chat")
 @app.post("/api/assistant/chat")
